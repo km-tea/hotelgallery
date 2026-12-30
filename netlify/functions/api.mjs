@@ -43,6 +43,7 @@ const TABLES = [
     id SERIAL PRIMARY KEY, hotel_id INTEGER NOT NULL REFERENCES gallery_hotels(id) ON DELETE CASCADE,
     nickname TEXT NOT NULL, cheer TEXT NOT NULL, idea TEXT NOT NULL DEFAULT '',
     approved BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+  `ALTER TABLE gallery_hotels ADD COLUMN IF NOT EXISTS link TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE gallery_hotels ADD COLUMN IF NOT EXISTS approved BOOLEAN NOT NULL DEFAULT TRUE`,
 ];
 
@@ -86,7 +87,7 @@ export function makeHandler(query, env) {
       if (b.action === 'hotels') return Response.json(await query('SELECT id, name, manager FROM gallery_hotels WHERE approved ORDER BY id DESC', []));
 
       if (b.action === 'hotel') {
-        const [hotel] = await query('SELECT id, name, manager, rooms FROM gallery_hotels WHERE id = $1 AND approved', [Number(b.id)]);
+        const [hotel] = await query('SELECT id, name, manager, rooms, link FROM gallery_hotels WHERE id = $1 AND approved', [Number(b.id)]);
         if (!hotel) return fail('호텔을 찾을 수 없어요.', 404);
         const visits = await query(`SELECT id, nickname, emotion, avatar, room, message,
           CASE WHEN reply_approved THEN reply END AS reply FROM gallery_visits WHERE hotel_id = $1 AND approved ORDER BY id DESC LIMIT 100`, [hotel.id]);
@@ -121,14 +122,20 @@ export function makeHandler(query, env) {
 
       if (b.action === 'add') {
         const html = String(b.html ?? '');
+        const link = String(b.link ?? '').trim();
+        if (link) {
+          let u; try { u = new URL(link); } catch { return fail('사이트 주소를 다시 확인해 주세요.'); }
+          if (u.protocol !== 'https:' || !(u.hostname.endsWith('.canva.site') || ['canva.com', 'www.canva.com'].includes(u.hostname)) || link.length > 300)
+            return fail('캔바에서 게시한 https 주소만 넣을 수 있어요.');
+        }
         const rooms = [...new Set(String(b.rooms ?? '').split(',').map((r) => r.trim()).filter(Boolean))];
         const pin = String(b.pin ?? '');
         if (!/<(!doctype|html|body|div)\b/i.test(html)) return fail('HTML 파일이 아닌 것 같아요.');
         if (Buffer.byteLength(html) > MAX) return fail('파일이 너무 커요(2MB까지).');
         if (rooms.length < 5 || rooms.length > 12 || rooms.some((r) => r.length > 20)) return fail('파일 속 방(data-room)은 5~12개, 이름은 20자 안이어야 해요.');
         if (!/^\d{4,8}$/.test(pin)) return fail('지배인 비밀번호는 숫자 4~8자리예요.');
-        await query('INSERT INTO gallery_hotels (name, manager, rooms, pin_hash, html, approved) VALUES ($1,$2,$3,$4,$5,$6)',
-          [text(b.name, '호텔 이름', 30), text(b.manager, '지배인 별명', 12), JSON.stringify(rooms), pinHash(pin), html, teacher]);
+        await query('INSERT INTO gallery_hotels (name, manager, rooms, pin_hash, html, approved, link) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+          [text(b.name, '호텔 이름', 30), text(b.manager, '지배인 별명', 12), JSON.stringify(rooms), pinHash(pin), html, teacher, link]);
         return ok();
       }
       if (!teacher) return fail('선생님만 할 수 있어요.', 403);
@@ -138,7 +145,7 @@ export function makeHandler(query, env) {
         return ok();
       }
       if (b.action === 'pending') return Response.json({
-        hotels: (await query('SELECT id, name, manager FROM gallery_hotels WHERE NOT approved ORDER BY id', [])).map((h) => ({ ...h, key: previewKey(h.id) })),
+        hotels: (await query('SELECT id, name, manager, link FROM gallery_hotels WHERE NOT approved ORDER BY id', [])).map((h) => ({ ...h, key: previewKey(h.id) })),
         visits: await query('SELECT v.id, h.name AS hotel, v.nickname, v.emotion, v.room, v.message FROM gallery_visits v JOIN gallery_hotels h ON h.id = v.hotel_id WHERE NOT v.approved ORDER BY v.id', []),
         comments: await query('SELECT c.id, h.name AS hotel, c.nickname, c.cheer, c.idea FROM gallery_comments c JOIN gallery_hotels h ON h.id = c.hotel_id WHERE NOT c.approved ORDER BY c.id', []),
         replies: await query('SELECT v.id, h.name AS hotel, v.message, v.reply FROM gallery_visits v JOIN gallery_hotels h ON h.id = v.hotel_id WHERE v.reply IS NOT NULL AND NOT v.reply_approved ORDER BY v.id', []),

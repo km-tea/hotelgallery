@@ -89,18 +89,26 @@ function register() {
   const manager = field('지배인 별명 (실명 X)', { maxLength: 12 });
   const pin = field('지배인 비밀번호 (숫자 4~8자리, 꼭 기억하세요)', { inputMode: 'numeric', maxLength: 8 });
   const file = field('내 호텔 HTML 파일', { type: 'file', accept: '.html,.htm,text/html' });
+  const link = field('또는 캔바에서 게시한 사이트 주소', { type: 'url', placeholder: 'https://○○.my.canva.site/...', maxLength: 300 });
   const photo = field('지배인 그림 사진 (직접 그렸다면, 선택)', { type: 'file', accept: 'image/*' });
-  view.replaceChildren(card(el('h2', { textContent: teacher ? '작품 등록' : '내 호텔 등록하기' }), name.box, manager.box, pin.box, file.box, photo.box,
+  view.replaceChildren(card(el('h2', { textContent: teacher ? '작품 등록' : '내 호텔 등록하기' }), name.box, manager.box, pin.box, file.box, link.box, photo.box,
     button('등록하기', run(async () => {
       const f = file.input.files[0];
-      if (!f) throw new Error('파일을 골라 주세요.');
-      if (f.size > 2 * 1024 * 1024) throw new Error('파일이 너무 커요(2MB까지).');
-      let html = await f.text();
-      const found = [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('[data-room]')].map(n => n.dataset.room.trim().replaceAll(',', ' '));
-      const rooms = [...new Set(found.filter(Boolean))];
-      if (rooms.length < 5) throw new Error(`파일에서 방을 ${rooms.length}개 찾았어요. 5개 이상 필요해요. AI에게 "방 5개 이상을 HTML에 직접 쓰고 data-room 속성을 넣어 줘"라고 부탁해 보세요.`);
+      const url = link.input.value.trim();
+      if (!f && !url) throw new Error('파일을 고르거나 사이트 주소를 넣어 주세요.');
+      if (f && f.size > 2 * 1024 * 1024) throw new Error('파일이 너무 커요(2MB까지).');
+      let html, rooms;
+      if (url) {
+        html = '<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;text-align:center"><p>아래 버튼을 눌러 호텔을 구경해요.</p></body>';
+        rooms = ['슬픔의 방', '분노의 방', '불안의 방', '평화의 방', '기쁨의 방'];
+      } else {
+        html = await f.text();
+        const found = [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('[data-room]')].map(n => n.dataset.room.trim().replaceAll(',', ' '));
+        rooms = [...new Set(found.filter(Boolean))];
+        if (rooms.length < 5) throw new Error(`파일에서 방을 ${rooms.length}개 찾았어요. 5개 이상 필요해요. AI에게 "방 5개 이상을 HTML에 직접 쓰고 data-room 속성을 넣어 줘"라고 부탁해 보세요.`);
+      }
       if (photo.input.files[0]) html = await addPhoto(html, photo.input.files[0]);
-      await api('add', { name: name.input.value, manager: manager.input.value, pin: pin.input.value, rooms: rooms.join(','), html });
+      await api('add', { name: name.input.value, manager: manager.input.value, pin: pin.input.value, rooms: rooms.join(','), html, link: url });
       if (teacher) return lobby();
       view.replaceChildren(card('등록 신청을 했어요! 선생님이 승인하면 호텔이 문을 열어요.'), button('호텔 둘러보기', run(lobby)));
     }))));
@@ -125,6 +133,8 @@ async function visit(id) {
   const frame = el('iframe', { title: '감정 호텔' });
   frame.setAttribute('sandbox', 'allow-scripts');
   frame.src = `/play/${hotel.id}`;
+  if (hotel.link) frame.style.height = '320px';
+  const open = hotel.link ? el('a', { textContent: '🚪 호텔 구경하기 (새 창)', href: hotel.link, target: '_blank', rel: 'noopener noreferrer', style: 'display:block;padding:16px;font-size:1.2rem;text-align:center;font-weight:bold' }) : '';
   const resting = card(el('h3', { textContent: '지금 쉬고 있는 손님' }), ...rooms.map(r =>
     el('p', { textContent: `${r}: ${visits.filter(v => v.room === r).map(v => v.avatar).join(' ') || '비어 있어요'}` })));
   const nick = field('내 별명', { maxLength: 12 });
@@ -174,7 +184,7 @@ async function visit(id) {
 
   let checkin;
   view.replaceChildren(
-    card(el('h2', { textContent: `${hotel.name} (지배인 ${hotel.manager})` }), frame),
+    card(el('h2', { textContent: `${hotel.name} (지배인 ${hotel.manager})` }), frame, open),
     resting,
     checkin = card(el('h3', { textContent: '1. 오늘의 감정' }), draw, emotionText,
       el('h3', { textContent: '2. 캐릭터' }), choices(AVATARS, a => avatar = a),
@@ -209,6 +219,7 @@ async function admin() {
       frame.src = `/play/${h.id}?t=${h.key}`;
       const c = item('hotel', h.id, `새 호텔: ${h.name} (지배인 ${h.manager})`);
       c.append(frame);
+      if (h.link) c.append(el('a', { textContent: h.link, href: h.link, target: '_blank', rel: 'noopener noreferrer' }));
       return c;
     }),
     ...p.visits.map(v => item('visit', v.id, `손님 [${v.hotel}] ${v.nickname} · ${v.emotion} · ${v.room}: ${v.message}`)),
