@@ -109,10 +109,10 @@ function register() {
 // 지배인 그림 사진을 작게 줄여 학생 앱의 data-manager 자리에 넣습니다.
 async function addPhoto(html, file) {
   const img = await createImageBitmap(file).catch(() => { throw new Error('사진을 읽지 못했어요. JPG나 PNG로 올려 주세요.'); });
-  const k = Math.min(1, 600 / Math.max(img.width, img.height));
+  const k = Math.min(1, 500 / Math.max(img.width, img.height));
   const c = el('canvas', { width: Math.round(img.width * k), height: Math.round(img.height * k) });
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-  const src = c.toDataURL('image/jpeg', 0.8);
+  const src = c.toDataURL('image/png');
   const script = `<script>(function(){var i=new Image();i.src="${src}";i.alt="지배인";i.style.cssText="display:block;max-width:240px;width:100%;margin:auto;border-radius:16px";var n=document.querySelector("[data-manager]");if(n)n.replaceChildren(i);else document.body.prepend(i)})()<\/script>`;
   const end = html.toLowerCase().lastIndexOf('</body>');
   return end < 0 ? html + script : html.slice(0, end) + script + html.slice(end);
