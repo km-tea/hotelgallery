@@ -56,11 +56,14 @@ function login() {
       code = f.input.value.trim();
       teacher = (await api('login')).teacher;
       if (asTeacher && !teacher) throw new Error('교사 코드가 아니에요. Netlify의 TEACHER_CODE 값을 확인해 주세요.');
-      nav.replaceChildren(
+      // 지금 보고 있는 탭만 빨간색으로 표시합니다. 선생님은 작품을 등록하지 않습니다.
+      const tabs = [
         button('호텔 둘러보기', run(lobby), 'sub'),
-        button(teacher ? '작품 등록' : '내 호텔 등록하기', register),
-        teacher && button('선생님 방 (승인)', run(admin), 'sub') || '',
-        button('나가기', () => { code = ''; teacher = false; login(); }, 'sub'));
+        teacher ? button('선생님 방 (승인)', run(admin), 'sub') : button('내 호텔 등록하기', register, 'sub')];
+      const mark = (tab) => tabs.forEach(t => t.className = t === tab ? '' : 'sub');
+      tabs.forEach(t => t.addEventListener('click', () => mark(t)));
+      mark(tabs[asTeacher && teacher ? 1 : 0]);
+      nav.replaceChildren(...tabs, button('나가기', () => { code = ''; teacher = false; login(); }, 'sub'));
       await (asTeacher ? admin() : lobby());
     });
     f.input.onkeydown = (e) => { if (e.key === 'Enter') enter(); };
@@ -80,7 +83,7 @@ async function lobby(auto) {
   if (auto === true && (mark !== lobbyMark || !mark.isConnected || list === lobbyList)) return;
   lobbyList = list;
   view.replaceChildren(
-    card(el('h2', { textContent: '나는 감정 호텔 지배인!' }), button(teacher ? '작품 등록' : '➕ 내 호텔 등록하기', register), button('🔄 새로고침', run(lobby), 'sub')),
+    card(el('h2', { textContent: '나는 감정 호텔 지배인!' }), !teacher && button('➕ 내 호텔 등록하기', register), button('🔄 새로고침', run(lobby), 'sub')),
     ...(hotels.length
     ? hotels.map(h => card(el('h3', { textContent: h.name }), el('p', { textContent: `지배인 ${h.manager}` }),
       face(h, 180, run(() => visit(h.id).catch(async (e) => { await lobby(); throw e; }))),
@@ -99,12 +102,11 @@ function register() {
   const manager = field('지배인 별명 (실명 X)', { maxLength: 12 });
   const photo = field('지배인 그림 파일 (꼭 올려요)', { type: 'file', accept: 'image/*' });
   const link = field('캔바에서 게시한 사이트 주소', { type: 'url', placeholder: 'https://○○.my.canva.site/...', maxLength: 300 });
-  view.replaceChildren(card(el('h2', { textContent: teacher ? '작품 등록' : '내 호텔 등록하기' }), name.box, manager.box, photo.box, link.box,
+  view.replaceChildren(card(el('h2', { textContent: '내 호텔 등록하기' }), name.box, manager.box, photo.box, link.box,
     button('등록하기', run(async () => {
       const f = photo.input.files[0];
       if (!f) throw new Error('지배인 그림을 올려 주세요.');
       await api('add', { name: name.input.value, manager: manager.input.value, link: link.input.value, image: await shrink(f) });
-      if (teacher) return lobby();
       view.replaceChildren(card('등록 신청을 했어요! 선생님이 승인하면 호텔이 문을 열어요.'), button('호텔 둘러보기', run(lobby)));
     }))));
 }
@@ -157,7 +159,7 @@ async function admin() {
     card(el('h2', { textContent: '선생님 방' }), button('새로고침', run(admin), 'sub'), button('기록 내려받기(CSV)', run(download))),
     ...p.hotels.map(h => {
       const c = item('hotel', h.id, `새 호텔: ${h.name} (지배인 ${h.manager})`);
-      c.append(face({ ...h, link: '' }, 180), el('p', {}, h.link ? el('a', { textContent: '🔗 호텔 링크 확인하기', href: h.link, target: '_blank', rel: 'noopener noreferrer' }) : '링크 없음'));
+      c.firstChild.after(face({ ...h, link: '' }, 180), el('p', {}, h.link ? el('a', { textContent: '🔗 호텔 링크 확인하기', href: h.link, target: '_blank', rel: 'noopener noreferrer' }) : '링크 없음'));
       return c;
     }),
     ...p.comments.map(c => item('comment', c.id, `댓글 [${c.hotel}] ${c.nickname}: ${c.cheer}${c.idea ? ` / 보완: ${c.idea}` : ''}`)),
