@@ -25,8 +25,6 @@
   <div id="view"></div>
 </main>
 <script>
-const EMOTIONS = ['기쁨','슬픔','분노','불안','평화','감사','사랑','서운함','외로움','자신감','부끄러움','설렘'];
-const AVATARS = ['🐻','🐰','🐱','🐙','🦊','🐢','🐥','👻'];
 let code = '', teacher = false;
 const view = document.getElementById('view'), nav = document.getElementById('nav');
 
@@ -87,28 +85,18 @@ async function lobby() {
 function register() {
   const name = field('호텔 이름', { maxLength: 30 });
   const manager = field('지배인 별명 (실명 X)', { maxLength: 12 });
-  const pin = field('지배인 비밀번호 (숫자 4~8자리, 꼭 기억하세요)', { inputMode: 'numeric', maxLength: 8 });
   const file = field('내 호텔 HTML 파일', { type: 'file', accept: '.html,.htm,text/html' });
   const link = field('또는 캔바에서 게시한 사이트 주소', { type: 'url', placeholder: 'https://○○.my.canva.site/...', maxLength: 300 });
   const photo = field('지배인 그림 사진 (직접 그렸다면, 선택)', { type: 'file', accept: 'image/*' });
-  view.replaceChildren(card(el('h2', { textContent: teacher ? '작품 등록' : '내 호텔 등록하기' }), name.box, manager.box, pin.box, file.box, link.box, photo.box,
+  view.replaceChildren(card(el('h2', { textContent: teacher ? '작품 등록' : '내 호텔 등록하기' }), name.box, manager.box, file.box, link.box, photo.box,
     button('등록하기', run(async () => {
       const f = file.input.files[0];
       const url = link.input.value.trim();
       if (!f && !url) throw new Error('파일을 고르거나 사이트 주소를 넣어 주세요.');
       if (f && f.size > 2 * 1024 * 1024) throw new Error('파일이 너무 커요(2MB까지).');
-      let html, rooms;
-      if (url) {
-        html = '<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;text-align:center"><p>아래 버튼을 눌러 호텔을 구경해요.</p></body>';
-        rooms = ['슬픔의 방', '분노의 방', '불안의 방', '평화의 방', '기쁨의 방'];
-      } else {
-        html = await f.text();
-        const found = [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('[data-room]')].map(n => n.dataset.room.trim().replaceAll(',', ' '));
-        rooms = [...new Set(found.filter(Boolean))];
-        if (rooms.length < 5) throw new Error(`파일에서 방을 ${rooms.length}개 찾았어요. 5개 이상 필요해요. AI에게 "방 5개 이상을 HTML에 직접 쓰고 data-room 속성을 넣어 줘"라고 부탁해 보세요.`);
-      }
+      const html = url ? '<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;text-align:center"><p>아래 버튼을 눌러 호텔을 구경해요.</p></body>' : await f.text();
       if (photo.input.files[0]) html = await addPhoto(html, photo.input.files[0]);
-      await api('add', { name: name.input.value, manager: manager.input.value, pin: pin.input.value, rooms: rooms.join(','), html, link: url });
+      await api('add', { name: name.input.value, manager: manager.input.value, html, link: url });
       if (teacher) return lobby();
       view.replaceChildren(card('등록 신청을 했어요! 선생님이 승인하면 호텔이 문을 열어요.'), button('호텔 둘러보기', run(lobby)));
     }))));
@@ -127,50 +115,13 @@ async function addPhoto(html, file) {
 }
 
 async function visit(id) {
-  const { hotel, visits, comments } = await api('hotel', { id });
-  const { rooms } = hotel;
+  const { hotel, comments } = await api('hotel', { id });
   // 학생 앱은 갤러리와 격리된 화면에서 실행합니다.
   const frame = el('iframe', { title: '감정 호텔' });
   frame.setAttribute('sandbox', 'allow-scripts');
   frame.src = `/play/${hotel.id}`;
   if (hotel.link) frame.style.height = '320px';
   const open = hotel.link ? el('a', { textContent: '🚪 호텔 구경하기 (새 창)', href: hotel.link, target: '_blank', rel: 'noopener noreferrer', style: 'display:block;padding:16px;font-size:1.2rem;text-align:center;font-weight:bold' }) : '';
-  const resting = card(el('h3', { textContent: '지금 쉬고 있는 손님' }), ...rooms.map(r =>
-    el('p', { textContent: `${r}: ${visits.filter(v => v.room === r).map(v => v.avatar).join(' ') || '비어 있어요'}` })));
-  const nick = field('내 별명', { maxLength: 12 });
-  const msg = field('한 줄 마음', { maxLength: 80, placeholder: '오늘 나는…' });
-  let emotion = '', avatar = '', room = '', draws = 0;
-
-  const emotionText = el('div', { className: 'emotion' });
-  const draw = button('감정 뽑기', () => {
-    const others = EMOTIONS.filter(e => e !== emotion);
-    emotion = others[Math.floor(Math.random() * others.length)];
-    emotionText.textContent = `오늘의 나는 '${emotion}' 손님`;
-    draw.textContent = '한 번 다시 뽑기';
-    if (++draws === 2) draw.disabled = true, draw.textContent = '감정이 정해졌어요';
-  });
-  const choices = (items, pick) => {
-    const box = el('div');
-    items.forEach(item => box.append(button(item, e => {
-      box.querySelectorAll('button').forEach(b => b.classList.remove('on'));
-      e.target.classList.add('on');
-      pick(item);
-    }, 'sub')));
-    return box;
-  };
-
-  const guestCards = visits.map(v => card(
-    el('b', { textContent: `${v.avatar} ${v.nickname} · ${v.emotion} · ${v.room}` }),
-    el('p', { textContent: v.message }),
-    v.reply ? el('p', { textContent: `🛎️ 지배인: ${v.reply}` }) : button('지배인 답하기', run(async () => {
-      const pin = prompt('지배인 비밀번호');
-      if (!pin) return;
-      const reply = prompt('손님에게 건넬 한마디 (80자)');
-      if (!reply) return;
-      await api('reply', { visitId: v.id, pin, reply });
-      alert('보냈어요. 선생님이 확인하면 보여요.');
-    }), 'sub')));
-
   const cheer = field('응원 한마디', { maxLength: 100, placeholder: '네 호텔에서 ○○이 좋았어' });
   const idea = field('이렇게 하면 더 좋겠어 (선택)', { maxLength: 100, placeholder: '○○을 더해 보면 어때?' });
   const writer = field('내 별명', { maxLength: 12 });
@@ -182,28 +133,9 @@ async function visit(id) {
   const commentBox = card(el('h3', { textContent: '💌 응원과 보완할 점' }), writer.box, cheer.box, idea.box, send,
     ...comments.map(c => el('p', { textContent: `${c.nickname}: 👏 ${c.cheer}${c.idea ? ` / 💡 ${c.idea}` : ''}` })));
 
-  let checkin;
   view.replaceChildren(
     card(el('h2', { textContent: `${hotel.name} (지배인 ${hotel.manager})` }), frame, open),
-    resting,
-    checkin = card(el('h3', { textContent: '1. 오늘의 감정' }), draw, emotionText,
-      el('h3', { textContent: '2. 캐릭터' }), choices(AVATARS, a => avatar = a),
-      el('h3', { textContent: '3. 쉬고 싶은 방' }), choices(rooms, r => room = r),
-      nick.box, msg.box,
-      button('체크인', run(async () => {
-        if (!emotion || !avatar || !room) throw new Error('감정, 캐릭터, 방을 모두 골라 주세요.');
-        await api('visit', { hotelId: id, nickname: nick.input.value, emotion, avatar, room, message: msg.input.value });
-        writer.input.value = nick.input.value;
-        const rest = card(el('div', { className: 'emotion', textContent: `${avatar} '${emotion}' 손님이 ${room}에서 쉬고 있어요` }),
-          el('p', { textContent: '위 호텔에서 내 방을 열어 보고, 숨을 천천히 세 번 쉬어요.' }),
-          button('체크아웃', () => {
-            rest.replaceChildren(el('p', { textContent: '잘 쉬었나요? 지배인에게 응원을 남겨 주세요. 방문 기록은 선생님이 확인하면 보여요.' }), button('로비로', run(lobby), 'sub'));
-            commentBox.scrollIntoView();
-          }));
-        checkin.replaceWith(rest);
-        rest.scrollIntoView();
-      }))), commentBox,
-    ...guestCards);
+    commentBox, button('로비로', run(lobby), 'sub'));
 }
 
 async function admin() {
@@ -222,21 +154,19 @@ async function admin() {
       if (h.link) c.append(el('a', { textContent: h.link, href: h.link, target: '_blank', rel: 'noopener noreferrer' }));
       return c;
     }),
-    ...p.visits.map(v => item('visit', v.id, `손님 [${v.hotel}] ${v.nickname} · ${v.emotion} · ${v.room}: ${v.message}`)),
     ...p.comments.map(c => item('comment', c.id, `댓글 [${c.hotel}] ${c.nickname}: ${c.cheer}${c.idea ? ` / 보완: ${c.idea}` : ''}`)),
-    ...p.replies.map(r => item('reply', r.id, `답글 [${r.hotel}] "${r.message}" → ${r.reply}`)),
-    ...(p.hotels.length + p.visits.length + p.comments.length + p.replies.length ? [] : [card('확인할 것이 없어요.')]));
+    ...(p.hotels.length + p.comments.length ? [] : [card('확인할 것이 없어요.')]));
 }
 
 async function download() {
   const rows = await api('records');
-  const keys = ['created_at', 'hotel', 'manager', 'nickname', 'emotion', 'room', 'message', 'reply', 'cheer', 'idea'];
+  const keys = ['created_at', 'hotel', 'manager', 'nickname', 'cheer', 'idea'];
   const cell = (v) => {
     let s = String(v ?? '');
     if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; // 엑셀 수식 실행 방지
     return `"${s.replaceAll('"', '""')}"`;
   };
-  const csv = ['시간,호텔,지배인,손님,감정,방,한 줄 마음,지배인 답,응원,보완할 점', ...rows.map(r => keys.map(k => cell(r[k])).join(','))].join('\r\n');
+  const csv = ['시간,호텔,지배인,손님,응원,보완할 점', ...rows.map(r => keys.map(k => cell(r[k])).join(','))].join('\r\n');
   const a = el('a', { href: URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' })), download: 'emotion-hotel-records.csv' });
   a.click();
 }
