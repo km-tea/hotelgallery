@@ -39,6 +39,10 @@ const TABLES = [
     nickname TEXT NOT NULL, emotion TEXT NOT NULL, avatar TEXT NOT NULL, room TEXT NOT NULL, message TEXT NOT NULL,
     approved BOOLEAN NOT NULL DEFAULT FALSE, reply TEXT, reply_approved BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+  `CREATE TABLE IF NOT EXISTS gallery_comments (
+    id SERIAL PRIMARY KEY, hotel_id INTEGER NOT NULL REFERENCES gallery_hotels(id) ON DELETE CASCADE,
+    nickname TEXT NOT NULL, cheer TEXT NOT NULL, idea TEXT NOT NULL DEFAULT '',
+    approved BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
   `ALTER TABLE gallery_hotels ADD COLUMN IF NOT EXISTS approved BOOLEAN NOT NULL DEFAULT TRUE`,
 ];
 
@@ -86,7 +90,8 @@ export function makeHandler(query, env) {
         if (!hotel) return fail('호텔을 찾을 수 없어요.', 404);
         const visits = await query(`SELECT id, nickname, emotion, avatar, room, message,
           CASE WHEN reply_approved THEN reply END AS reply FROM gallery_visits WHERE hotel_id = $1 AND approved ORDER BY id DESC LIMIT 100`, [hotel.id]);
-        return Response.json({ hotel: { ...hotel, rooms: JSON.parse(hotel.rooms) }, visits });
+        return Response.json({ hotel: { ...hotel, rooms: JSON.parse(hotel.rooms) }, visits,
+          comments: await query('SELECT nickname, cheer, idea FROM gallery_comments WHERE hotel_id = $1 AND approved ORDER BY id DESC LIMIT 100', [hotel.id]) });
       }
 
       if (b.action === 'visit') {
@@ -95,6 +100,15 @@ export function makeHandler(query, env) {
         if (!JSON.parse(hotel.rooms).includes(b.room)) return fail('방을 골라 주세요.');
         await query('INSERT INTO gallery_visits (hotel_id, nickname, emotion, avatar, room, message) VALUES ($1,$2,$3,$4,$5,$6)',
           [hotel.id, text(b.nickname, '별명', 12), text(b.emotion, '감정', 10), text(b.avatar, '캐릭터', 8), b.room, text(b.message, '한 줄 마음', 80)]);
+        return ok();
+      }
+
+      if (b.action === 'comment') {
+        const [hotel] = await query('SELECT id FROM gallery_hotels WHERE id = $1 AND approved', [Number(b.hotelId)]);
+        if (!hotel) return fail('호텔을 찾을 수 없어요.', 404);
+        const idea = String(b.idea ?? '').trim() ? text(b.idea, '보완하면 좋은 점', 100) : '';
+        await query('INSERT INTO gallery_comments (hotel_id, nickname, cheer, idea) VALUES ($1,$2,$3,$4)',
+          [hotel.id, text(b.nickname, '별명', 12), text(b.cheer, '응원', 100), idea]);
         return ok();
       }
 
@@ -111,7 +125,7 @@ export function makeHandler(query, env) {
         const pin = String(b.pin ?? '');
         if (!/<(!doctype|html|body|div)\b/i.test(html)) return fail('HTML 파일이 아닌 것 같아요.');
         if (Buffer.byteLength(html) > MAX) return fail('파일이 너무 커요(2MB까지).');
-        if (!rooms.length || rooms.length > 12 || rooms.some((r) => r.length > 20)) return fail('방 이름을 1~12개, 각각 20자 안으로 적어 주세요.');
+        if (rooms.length < 5 || rooms.length > 12 || rooms.some((r) => r.length > 20)) return fail('파일 속 방(data-room)은 5~12개, 이름은 20자 안이어야 해요.');
         if (!/^\d{4,8}$/.test(pin)) return fail('지배인 비밀번호는 숫자 4~8자리예요.');
         await query('INSERT INTO gallery_hotels (name, manager, rooms, pin_hash, html, approved) VALUES ($1,$2,$3,$4,$5,$6)',
           [text(b.name, '호텔 이름', 30), text(b.manager, '지배인 별명', 12), JSON.stringify(rooms), pinHash(pin), html, teacher]);
@@ -126,6 +140,7 @@ export function makeHandler(query, env) {
       if (b.action === 'pending') return Response.json({
         hotels: (await query('SELECT id, name, manager FROM gallery_hotels WHERE NOT approved ORDER BY id', [])).map((h) => ({ ...h, key: previewKey(h.id) })),
         visits: await query('SELECT v.id, h.name AS hotel, v.nickname, v.emotion, v.room, v.message FROM gallery_visits v JOIN gallery_hotels h ON h.id = v.hotel_id WHERE NOT v.approved ORDER BY v.id', []),
+        comments: await query('SELECT c.id, h.name AS hotel, c.nickname, c.cheer, c.idea FROM gallery_comments c JOIN gallery_hotels h ON h.id = c.hotel_id WHERE NOT c.approved ORDER BY c.id', []),
         replies: await query('SELECT v.id, h.name AS hotel, v.message, v.reply FROM gallery_visits v JOIN gallery_hotels h ON h.id = v.hotel_id WHERE v.reply IS NOT NULL AND NOT v.reply_approved ORDER BY v.id', []),
       });
       if (b.action === 'review') {
@@ -133,13 +148,18 @@ export function makeHandler(query, env) {
           hotel: ['UPDATE gallery_hotels SET approved = TRUE WHERE id = $1', 'DELETE FROM gallery_hotels WHERE id = $1'],
           visit: ['UPDATE gallery_visits SET approved = TRUE WHERE id = $1', 'DELETE FROM gallery_visits WHERE id = $1'],
           reply: ['UPDATE gallery_visits SET reply_approved = TRUE WHERE id = $1', 'UPDATE gallery_visits SET reply = NULL WHERE id = $1'],
+          comment: ['UPDATE gallery_comments SET approved = TRUE WHERE id = $1', 'DELETE FROM gallery_comments WHERE id = $1'],
         }[b.type];
         if (!sql) return fail('알 수 없는 항목이에요.');
         await query(sql[b.ok ? 0 : 1], [Number(b.id)]);
         return ok();
       }
-      if (b.action === 'records') return Response.json(await query(`SELECT v.created_at, h.name AS hotel, h.manager, v.nickname, v.emotion, v.room, v.message, v.reply
-        FROM gallery_visits v JOIN gallery_hotels h ON h.id = v.hotel_id ORDER BY v.id`, []));
+      if (b.action === 'records') return Response.json([
+        ...await query(`SELECT v.created_at, h.name AS hotel, h.manager, v.nickname, v.emotion, v.room, v.message, v.reply
+          FROM gallery_visits v JOIN gallery_hotels h ON h.id = v.hotel_id ORDER BY v.id`, []),
+        ...await query(`SELECT c.created_at, h.name AS hotel, h.manager, c.nickname, c.cheer, c.idea
+          FROM gallery_comments c JOIN gallery_hotels h ON h.id = c.hotel_id ORDER BY c.id`, []),
+      ]);
       return fail('알 수 없는 요청이에요.');
     } catch (e) {
       if (e.user) return fail(e.message);
