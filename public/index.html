@@ -52,20 +52,33 @@ async function api(action, data = {}) {
 const run = (fn) => async () => { try { await fn(); } catch (e) { alert(e.message); } };
 
 function login() {
-  const f = field('우리 반 코드', { type: 'password' });
-  view.replaceChildren(card(f.box, button('들어가기', run(async () => {
-    code = f.input.value;
-    teacher = (await api('login')).teacher;
-    nav.replaceChildren(
-      button('호텔 둘러보기', run(lobby), 'sub'),
-      ...(teacher ? [button('작품 등록', register, 'sub'), button('선생님 방', run(admin), 'sub')] : []));
-    await lobby();
-  }))));
+  nav.replaceChildren();
+  const box = (title, label, buttonText, asTeacher) => {
+    const f = field(label, { type: 'password', autocomplete: 'off' });
+    const enter = run(async () => {
+      code = f.input.value.trim();
+      teacher = (await api('login')).teacher;
+      if (asTeacher && !teacher) throw new Error('교사 코드가 아니에요. Netlify의 TEACHER_CODE 값을 확인해 주세요.');
+      nav.replaceChildren(
+        button('호텔 둘러보기', run(lobby), 'sub'),
+        button(teacher ? '작품 등록' : '내 호텔 등록하기', register),
+        teacher && button('선생님 방 (승인)', run(admin), 'sub') || '',
+        button('나가기', () => { code = ''; teacher = false; login(); }, 'sub'));
+      await (asTeacher ? admin() : lobby());
+    });
+    f.input.onkeydown = (e) => { if (e.key === 'Enter') enter(); };
+    return card(el('h2', { textContent: title }), f.box, button(buttonText, enter));
+  };
+  view.replaceChildren(
+    box('🧒 학생', '우리 반 코드', '학생으로 들어가기', false),
+    box('🧑‍🏫 선생님', '교사 코드', '선생님으로 들어가기', true));
 }
 
 async function lobby() {
   const hotels = await api('hotels');
-  view.replaceChildren(...(hotels.length
+  view.replaceChildren(
+    card(el('h2', { textContent: '나는 감정 호텔 지배인!' }), button(teacher ? '작품 등록' : '➕ 내 호텔 등록하기', register)),
+    ...(hotels.length
     ? hotels.map(h => card(el('h3', { textContent: h.name }), el('p', { textContent: `지배인 ${h.manager}` }), button('찾아가기', run(() => visit(h.id))),
       teacher && button('삭제', run(async () => { if (confirm('호텔과 방문 기록을 모두 삭제할까요?')) { await api('delete', { id: h.id }); await lobby(); } }), 'sub')))
     : [card('아직 문을 연 호텔이 없어요.')]));
@@ -74,8 +87,8 @@ async function lobby() {
 function register() {
   const name = field('호텔 이름', { maxLength: 30 });
   const manager = field('지배인 별명 (실명 X)', { maxLength: 12 });
-  const pin = field('지배인 비밀번호 (숫자 4~8자리, 학생에게 알려 주세요)', { inputMode: 'numeric', maxLength: 8 });
-  const file = field('받은 HTML 파일', { type: 'file', accept: '.html,.htm,text/html' });
+  const pin = field('지배인 비밀번호 (숫자 4~8자리, 꼭 기억하세요)', { inputMode: 'numeric', maxLength: 8 });
+  const file = field('내 호텔 HTML 파일', { type: 'file', accept: '.html,.htm,text/html' });
   const rooms = field('손님이 쉴 방 이름 (쉼표로 구분)', { value: '거실, 침실, 정원' });
   file.input.onchange = async () => {
     const f = file.input.files[0];
@@ -83,13 +96,14 @@ function register() {
     const found = [...new DOMParser().parseFromString(await f.text(), 'text/html').querySelectorAll('[data-room]')].map(n => n.dataset.room);
     if (found.length) rooms.input.value = [...new Set(found)].join(', ');
   };
-  view.replaceChildren(card(el('h2', { textContent: '작품 등록' }), name.box, manager.box, pin.box, file.box, rooms.box,
+  view.replaceChildren(card(el('h2', { textContent: teacher ? '작품 등록' : '내 호텔 등록하기' }), name.box, manager.box, pin.box, file.box, rooms.box,
     button('등록하기', run(async () => {
       const f = file.input.files[0];
       if (!f) throw new Error('파일을 골라 주세요.');
       if (f.size > 2 * 1024 * 1024) throw new Error('파일이 너무 커요(2MB까지).');
       await api('add', { name: name.input.value, manager: manager.input.value, pin: pin.input.value, rooms: rooms.input.value, html: await f.text() });
-      await lobby();
+      if (teacher) return lobby();
+      view.replaceChildren(card('등록 신청을 했어요! 선생님이 승인하면 호텔이 문을 열어요.'), button('호텔 둘러보기', run(lobby)));
     }))));
 }
 
@@ -157,10 +171,18 @@ async function admin() {
     button('승인', run(async () => { await api('review', { type, id, ok: true }); await admin(); })),
     button('삭제', run(async () => { if (confirm('삭제할까요?')) { await api('review', { type, id, ok: false }); await admin(); } }), 'sub'));
   view.replaceChildren(
-    card(button('새로고침', run(admin), 'sub'), button('기록 내려받기(CSV)', run(download))),
+    card(el('h2', { textContent: '선생님 방' }), button('새로고침', run(admin), 'sub'), button('기록 내려받기(CSV)', run(download))),
+    ...p.hotels.map(h => {
+      const frame = el('iframe', { title: h.name });
+      frame.setAttribute('sandbox', 'allow-scripts');
+      frame.src = `/play/${h.id}?t=${h.key}`;
+      const c = item('hotel', h.id, `새 호텔: ${h.name} (지배인 ${h.manager})`);
+      c.append(frame);
+      return c;
+    }),
     ...p.visits.map(v => item('visit', v.id, `손님 [${v.hotel}] ${v.nickname} · ${v.emotion} · ${v.room}: ${v.message}`)),
     ...p.replies.map(r => item('reply', r.id, `답글 [${r.hotel}] "${r.message}" → ${r.reply}`)),
-    ...(p.visits.length + p.replies.length ? [] : [card('확인할 것이 없어요.')]));
+    ...(p.hotels.length + p.visits.length + p.replies.length ? [] : [card('확인할 것이 없어요.')]));
 }
 
 async function download() {

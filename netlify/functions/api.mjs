@@ -39,6 +39,7 @@ const TABLES = [
     nickname TEXT NOT NULL, emotion TEXT NOT NULL, avatar TEXT NOT NULL, room TEXT NOT NULL, message TEXT NOT NULL,
     approved BOOLEAN NOT NULL DEFAULT FALSE, reply TEXT, reply_approved BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+  `ALTER TABLE gallery_hotels ADD COLUMN IF NOT EXISTS approved BOOLEAN NOT NULL DEFAULT TRUE`,
 ];
 
 function text(value, label, max) {
@@ -50,6 +51,7 @@ function text(value, label, max) {
 export function makeHandler(query, env) {
   let ready;
   const same = (a, b) => timingSafeEqual(digest(a), digest(b));
+  const previewKey = (id) => digest(`preview:${env.TEACHER_CODE}:${id}`).toString('hex');
   return async (req) => {
     try {
       ready ??= (async () => { for (const t of TABLES) await query(t, []); })().catch((e) => { ready = null; throw e; });
@@ -59,8 +61,9 @@ export function makeHandler(query, env) {
       if (req.method === 'GET' && url.pathname.startsWith('/play/')) {
         const id = Number(url.pathname.split('/')[2]);
         if (!Number.isInteger(id) || id < 1) return notFound();
-        const [app] = await query('SELECT html FROM gallery_hotels WHERE id = $1', [id]);
-        if (!app) return notFound();
+        const [app] = await query('SELECT html, approved FROM gallery_hotels WHERE id = $1', [id]);
+        const preview = env.TEACHER_CODE && same(url.searchParams.get('t') ?? '', previewKey(id));
+        if (!app || (!app.approved && !preview)) return notFound();
         return new Response(prepare(app.html), { headers: {
           'content-type': 'text/html; charset=utf-8', 'content-security-policy': CSP,
           'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-cache' } });
@@ -69,16 +72,17 @@ export function makeHandler(query, env) {
       if (req.method !== 'POST') return fail('지원하지 않는 요청이에요.', 405);
       if (!env.CLASS_CODE || !env.TEACHER_CODE) return fail('Netlify 환경변수 CLASS_CODE, TEACHER_CODE를 설정해 주세요.', 500);
       const b = (await req.json().catch(() => null)) ?? {};
-      const teacher = same(b.code ?? '', env.TEACHER_CODE);
-      if (!teacher && !same(b.code ?? '', env.CLASS_CODE)) return fail('코드가 맞지 않아요.', 401);
+      const code = String(b.code ?? '').trim();
+      const teacher = same(code, env.TEACHER_CODE.trim());
+      if (!teacher && !same(code, env.CLASS_CODE.trim())) return fail('코드가 맞지 않아요.', 401);
       const pinHash = (pin) => digest(`${env.TEACHER_CODE}:${pin}`).toString('hex');
       const ok = () => Response.json({ ok: true });
 
       if (b.action === 'login') return Response.json({ teacher });
-      if (b.action === 'hotels') return Response.json(await query('SELECT id, name, manager FROM gallery_hotels ORDER BY id DESC', []));
+      if (b.action === 'hotels') return Response.json(await query('SELECT id, name, manager FROM gallery_hotels WHERE approved ORDER BY id DESC', []));
 
       if (b.action === 'hotel') {
-        const [hotel] = await query('SELECT id, name, manager, rooms FROM gallery_hotels WHERE id = $1', [Number(b.id)]);
+        const [hotel] = await query('SELECT id, name, manager, rooms FROM gallery_hotels WHERE id = $1 AND approved', [Number(b.id)]);
         if (!hotel) return fail('호텔을 찾을 수 없어요.', 404);
         const visits = await query(`SELECT id, nickname, emotion, avatar, room, message,
           CASE WHEN reply_approved THEN reply END AS reply FROM gallery_visits WHERE hotel_id = $1 AND approved ORDER BY id DESC LIMIT 100`, [hotel.id]);
@@ -86,7 +90,7 @@ export function makeHandler(query, env) {
       }
 
       if (b.action === 'visit') {
-        const [hotel] = await query('SELECT id, rooms FROM gallery_hotels WHERE id = $1', [Number(b.hotelId)]);
+        const [hotel] = await query('SELECT id, rooms FROM gallery_hotels WHERE id = $1 AND approved', [Number(b.hotelId)]);
         if (!hotel) return fail('호텔을 찾을 수 없어요.', 404);
         if (!JSON.parse(hotel.rooms).includes(b.room)) return fail('방을 골라 주세요.');
         await query('INSERT INTO gallery_visits (hotel_id, nickname, emotion, avatar, room, message) VALUES ($1,$2,$3,$4,$5,$6)',
@@ -101,8 +105,6 @@ export function makeHandler(query, env) {
         return ok();
       }
 
-      if (!teacher) return fail('선생님만 할 수 있어요.', 403);
-
       if (b.action === 'add') {
         const html = String(b.html ?? '');
         const rooms = [...new Set(String(b.rooms ?? '').split(',').map((r) => r.trim()).filter(Boolean))];
@@ -111,20 +113,24 @@ export function makeHandler(query, env) {
         if (Buffer.byteLength(html) > MAX) return fail('파일이 너무 커요(2MB까지).');
         if (!rooms.length || rooms.length > 12 || rooms.some((r) => r.length > 20)) return fail('방 이름을 1~12개, 각각 20자 안으로 적어 주세요.');
         if (!/^\d{4,8}$/.test(pin)) return fail('지배인 비밀번호는 숫자 4~8자리예요.');
-        await query('INSERT INTO gallery_hotels (name, manager, rooms, pin_hash, html) VALUES ($1,$2,$3,$4,$5)',
-          [text(b.name, '호텔 이름', 30), text(b.manager, '지배인 별명', 12), JSON.stringify(rooms), pinHash(pin), html]);
+        await query('INSERT INTO gallery_hotels (name, manager, rooms, pin_hash, html, approved) VALUES ($1,$2,$3,$4,$5,$6)',
+          [text(b.name, '호텔 이름', 30), text(b.manager, '지배인 별명', 12), JSON.stringify(rooms), pinHash(pin), html, teacher]);
         return ok();
       }
+      if (!teacher) return fail('선생님만 할 수 있어요.', 403);
+
       if (b.action === 'delete') {
         await query('DELETE FROM gallery_hotels WHERE id = $1', [Number(b.id)]);
         return ok();
       }
       if (b.action === 'pending') return Response.json({
+        hotels: (await query('SELECT id, name, manager FROM gallery_hotels WHERE NOT approved ORDER BY id', [])).map((h) => ({ ...h, key: previewKey(h.id) })),
         visits: await query('SELECT v.id, h.name AS hotel, v.nickname, v.emotion, v.room, v.message FROM gallery_visits v JOIN gallery_hotels h ON h.id = v.hotel_id WHERE NOT v.approved ORDER BY v.id', []),
         replies: await query('SELECT v.id, h.name AS hotel, v.message, v.reply FROM gallery_visits v JOIN gallery_hotels h ON h.id = v.hotel_id WHERE v.reply IS NOT NULL AND NOT v.reply_approved ORDER BY v.id', []),
       });
       if (b.action === 'review') {
         const sql = {
+          hotel: ['UPDATE gallery_hotels SET approved = TRUE WHERE id = $1', 'DELETE FROM gallery_hotels WHERE id = $1'],
           visit: ['UPDATE gallery_visits SET approved = TRUE WHERE id = $1', 'DELETE FROM gallery_visits WHERE id = $1'],
           reply: ['UPDATE gallery_visits SET reply_approved = TRUE WHERE id = $1', 'UPDATE gallery_visits SET reply = NULL WHERE id = $1'],
         }[b.type];
