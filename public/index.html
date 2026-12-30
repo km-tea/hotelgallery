@@ -13,7 +13,6 @@
   button.sub{background:#e8dfc8;color:#2b2b33}
   button.on{outline:4px solid #2f8f7a}
   input,textarea{font:inherit;width:100%;box-sizing:border-box;padding:10px;border:2px solid #d8ceb2;border-radius:10px;margin:4px 0 10px}
-  iframe{width:100%;height:600px;border:0;border-radius:12px;background:#fff}
   nav{text-align:center}
   .emotion{font-size:1.6rem;font-weight:700;margin:8px 0}
 </style>
@@ -72,56 +71,68 @@ function login() {
     box('🧑‍🏫 선생님', '교사 코드', '선생님으로 들어가기', true));
 }
 
-async function lobby() {
+// 로비를 보고 있는 동안에는 삭제·승인된 내용이 저절로 반영됩니다.
+let lobbyMark = null, lobbyList = '';
+async function lobby(auto) {
+  const mark = lobbyMark;
   const hotels = await api('hotels');
+  const list = JSON.stringify(hotels);
+  if (auto === true && (mark !== lobbyMark || !mark.isConnected || list === lobbyList)) return;
+  lobbyList = list;
   view.replaceChildren(
-    card(el('h2', { textContent: '나는 감정 호텔 지배인!' }), button(teacher ? '작품 등록' : '➕ 내 호텔 등록하기', register)),
+    card(el('h2', { textContent: '나는 감정 호텔 지배인!' }), button(teacher ? '작품 등록' : '➕ 내 호텔 등록하기', register), button('🔄 새로고침', run(lobby), 'sub')),
     ...(hotels.length
-    ? hotels.map(h => card(el('h3', { textContent: h.name }), el('p', { textContent: `지배인 ${h.manager}` }), button('찾아가기', run(() => visit(h.id))),
-      teacher && button('삭제', run(async () => { if (confirm('호텔과 방문 기록을 모두 삭제할까요?')) { await api('delete', { id: h.id }); await lobby(); } }), 'sub')))
+    ? hotels.map(h => card(el('h3', { textContent: h.name }), el('p', { textContent: `지배인 ${h.manager}` }),
+      face(h, 180, run(() => visit(h.id).catch(async (e) => { await lobby(); throw e; }))),
+      button('응원 남기기', run(() => visit(h.id).catch(async (e) => { await lobby(); throw e; })), 'sub'),
+      teacher && button('삭제', run(async () => { if (confirm('호텔과 댓글을 모두 삭제할까요?')) { await api('delete', { id: h.id }); await lobby(); } }), 'sub')))
     : [card('아직 문을 연 호텔이 없어요.')]));
+  lobbyMark = view.firstChild;
 }
+const refreshLobby = () => { if (!document.hidden && code && lobbyMark?.isConnected) lobby(true).catch(() => {}); };
+setInterval(refreshLobby, 15000);
+addEventListener('focus', refreshLobby);
+document.addEventListener('visibilitychange', refreshLobby);
 
 function register() {
   const name = field('호텔 이름', { maxLength: 30 });
   const manager = field('지배인 별명 (실명 X)', { maxLength: 12 });
-  const file = field('내 호텔 HTML 파일', { type: 'file', accept: '.html,.htm,text/html' });
-  const link = field('또는 캔바에서 게시한 사이트 주소', { type: 'url', placeholder: 'https://○○.my.canva.site/...', maxLength: 300 });
-  const photo = field('지배인 그림 사진 (직접 그렸다면, 선택)', { type: 'file', accept: 'image/*' });
-  view.replaceChildren(card(el('h2', { textContent: teacher ? '작품 등록' : '내 호텔 등록하기' }), name.box, manager.box, file.box, link.box, photo.box,
+  const photo = field('지배인 그림 파일 (꼭 올려요)', { type: 'file', accept: 'image/*' });
+  const link = field('캔바에서 게시한 사이트 주소', { type: 'url', placeholder: 'https://○○.my.canva.site/...', maxLength: 300 });
+  view.replaceChildren(card(el('h2', { textContent: teacher ? '작품 등록' : '내 호텔 등록하기' }), name.box, manager.box, photo.box, link.box,
     button('등록하기', run(async () => {
-      const f = file.input.files[0];
-      const url = link.input.value.trim();
-      if (!f && !url) throw new Error('파일을 고르거나 사이트 주소를 넣어 주세요.');
-      if (f && f.size > 2 * 1024 * 1024) throw new Error('파일이 너무 커요(2MB까지).');
-      const html = url ? '<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;text-align:center"><p>아래 버튼을 눌러 호텔을 구경해요.</p></body>' : await f.text();
-      if (photo.input.files[0]) html = await addPhoto(html, photo.input.files[0]);
-      await api('add', { name: name.input.value, manager: manager.input.value, html, link: url });
+      const f = photo.input.files[0];
+      if (!f) throw new Error('지배인 그림을 올려 주세요.');
+      await api('add', { name: name.input.value, manager: manager.input.value, link: link.input.value, image: await shrink(f) });
       if (teacher) return lobby();
       view.replaceChildren(card('등록 신청을 했어요! 선생님이 승인하면 호텔이 문을 열어요.'), button('호텔 둘러보기', run(lobby)));
     }))));
 }
 
-// 지배인 그림 사진을 작게 줄여 학생 앱의 data-manager 자리에 넣습니다.
-async function addPhoto(html, file) {
-  const img = await createImageBitmap(file).catch(() => { throw new Error('사진을 읽지 못했어요. JPG나 PNG로 올려 주세요.'); });
-  const k = Math.min(1, 500 / Math.max(img.width, img.height));
-  const c = el('canvas', { width: Math.round(img.width * k), height: Math.round(img.height * k) });
-  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-  const src = c.toDataURL('image/png');
-  const script = `<script>(function(){var i=new Image();i.src="${src}";i.alt="지배인";i.style.cssText="display:block;max-width:240px;width:100%;margin:auto;border-radius:16px";var n=document.querySelector("[data-manager]");if(n)n.replaceChildren(i);else document.body.prepend(i)})()<\/script>`;
-  const end = html.toLowerCase().lastIndexOf('</body>');
-  return end < 0 ? html + script : html.slice(0, end) + script + html.slice(end);
+// 지배인 그림을 작게 줄입니다. 투명 배경은 그대로 남습니다.
+async function shrink(file) {
+  const img = await createImageBitmap(file).catch(() => { throw new Error('그림을 읽지 못했어요. PNG나 JPG로 올려 주세요.'); });
+  for (let size = 360; size >= 120; size -= 60) {
+    const k = Math.min(1, size / Math.max(img.width, img.height));
+    const c = el('canvas', { width: Math.round(img.width * k), height: Math.round(img.height * k) });
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const src = c.toDataURL('image/webp', 0.85);
+    if (src.length <= 150000) return src;
+  }
+  throw new Error('그림이 너무 복잡해요. 다른 그림으로 올려 주세요.');
+}
+
+// 지배인 그림을 누르면 캔바 호텔이 새 창으로 열리고, 이 화면은 댓글 쓰는 곳으로 바뀝니다.
+function face(h, size, onclick) {
+  const img = el('img', { src: `/face/${h.id}${h.key ? `?t=${h.key}` : ''}`, alt: `지배인 ${h.manager}`, style: `width:${size}px;max-width:100%;height:auto` });
+  img.onerror = () => img.replaceWith('🛎️');
+  if (!h.link) return img;
+  return el('a', { href: h.link, target: '_blank', rel: 'noopener noreferrer', onclick, style: 'display:block;text-align:center' },
+    img, el('div', { textContent: '👆 지배인을 누르면 호텔로 가요' }));
 }
 
 async function visit(id) {
   const { hotel, comments } = await api('hotel', { id });
-  // 학생 앱은 갤러리와 격리된 화면에서 실행합니다.
-  const frame = el('iframe', { title: '감정 호텔' });
-  frame.setAttribute('sandbox', 'allow-scripts');
-  frame.src = `/play/${hotel.id}`;
-  if (hotel.link) frame.style.height = '320px';
-  const open = hotel.link ? el('a', { textContent: '🚪 호텔 구경하기 (새 창)', href: hotel.link, target: '_blank', rel: 'noopener noreferrer', style: 'display:block;padding:16px;font-size:1.2rem;text-align:center;font-weight:bold' }) : '';
   const cheer = field('응원 한마디', { maxLength: 100, placeholder: '네 호텔에서 ○○이 좋았어' });
   const idea = field('이렇게 하면 더 좋겠어 (선택)', { maxLength: 100, placeholder: '○○을 더해 보면 어때?' });
   const writer = field('내 별명', { maxLength: 12 });
@@ -130,12 +141,11 @@ async function visit(id) {
     send.disabled = true;
     send.textContent = '보냈어요. 선생님이 확인하면 보여요';
   }));
-  const commentBox = card(el('h3', { textContent: '💌 응원과 보완할 점' }), writer.box, cheer.box, idea.box, send,
-    ...comments.map(c => el('p', { textContent: `${c.nickname}: 👏 ${c.cheer}${c.idea ? ` / 💡 ${c.idea}` : ''}` })));
-
   view.replaceChildren(
-    card(el('h2', { textContent: `${hotel.name} (지배인 ${hotel.manager})` }), frame, open),
-    commentBox, button('로비로', run(lobby), 'sub'));
+    card(el('h2', { textContent: `${hotel.name} (지배인 ${hotel.manager})` }), face(hotel, 240)),
+    card(el('h3', { textContent: '💌 응원과 보완할 점' }), writer.box, cheer.box, idea.box, send,
+      ...comments.map(c => el('p', { textContent: `${c.nickname}: 👏 ${c.cheer}${c.idea ? ` / 💡 ${c.idea}` : ''}` }))),
+    button('로비로', run(lobby), 'sub'));
 }
 
 async function admin() {
@@ -146,12 +156,8 @@ async function admin() {
   view.replaceChildren(
     card(el('h2', { textContent: '선생님 방' }), button('새로고침', run(admin), 'sub'), button('기록 내려받기(CSV)', run(download))),
     ...p.hotels.map(h => {
-      const frame = el('iframe', { title: h.name });
-      frame.setAttribute('sandbox', 'allow-scripts');
-      frame.src = `/play/${h.id}?t=${h.key}`;
       const c = item('hotel', h.id, `새 호텔: ${h.name} (지배인 ${h.manager})`);
-      c.append(frame);
-      if (h.link) c.append(el('a', { textContent: h.link, href: h.link, target: '_blank', rel: 'noopener noreferrer' }));
+      c.append(face({ ...h, link: '' }, 180), el('p', {}, h.link ? el('a', { textContent: '🔗 호텔 링크 확인하기', href: h.link, target: '_blank', rel: 'noopener noreferrer' }) : '링크 없음'));
       return c;
     }),
     ...p.comments.map(c => item('comment', c.id, `댓글 [${c.hotel}] ${c.nickname}: ${c.cheer}${c.idea ? ` / 보완: ${c.idea}` : ''}`)),

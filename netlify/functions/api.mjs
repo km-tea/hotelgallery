@@ -1,34 +1,10 @@
 import { neon } from '@neondatabase/serverless';
 import { createHash, timingSafeEqual } from 'node:crypto';
 
-const MAX = 2 * 1024 * 1024;
+const MAX_IMAGE = 150000;
 const digest = (s) => createHash('sha256').update(String(s)).digest();
 const fail = (error, status = 400) => Response.json({ error }, { status });
-const notFound = () => new Response('앱을 찾을 수 없어요', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
-
-// 학생 앱은 격리된 상태로 실행: 외부로 데이터를 보낼 수 없고, 갤러리에 접근할 수 없어요.
-const CDN = 'https://cdn.tailwindcss.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net';
-const CSP = [
-  'sandbox allow-scripts',
-  "default-src 'none'",
-  `script-src 'unsafe-inline' ${CDN}`,
-  `style-src 'unsafe-inline' https://fonts.googleapis.com ${CDN}`,
-  'font-src data: https://fonts.gstatic.com',
-  'img-src data: blob:',
-  'media-src data: blob:',
-  "connect-src 'none'", "form-action 'none'", "base-uri 'none'", "frame-src 'none'",
-].join('; ');
-
-// 격리 상태에서는 localStorage가 오류를 내므로, 임시 저장소로 바꿔 줘요.
-const SHIM = `<script>['localStorage','sessionStorage'].forEach(function(n){var m={};try{window[n].length}catch(e){Object.defineProperty(window,n,{value:{getItem:function(k){return k in m?m[k]:null},setItem:function(k,v){m[k]=String(v)},removeItem:function(k){delete m[k]},clear:function(){m={}}}})}})</script>`;
-const BACK = '<a hidden href="/" style="position:fixed;left:8px;bottom:8px;z-index:2147483647;background:#222;color:#fff;padding:8px 14px;border-radius:99px;font:14px sans-serif;text-decoration:none">← 갤러리</a>';
-
-export function prepare(html) {
-  const head = /<head(\s[^>]*)?>/i;
-  const out = head.test(html) ? html.replace(head, (m) => m + SHIM) : html.replace(/^\uFEFF?(\s*<!doctype[^>]*>)?/i, (m) => m + SHIM);
-  const end = out.toLowerCase().lastIndexOf('</body>');
-  return end < 0 ? out + BACK : out.slice(0, end) + BACK + out.slice(end);
-}
+const notFound = () => new Response('그림을 찾을 수 없어요', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
 
 const TABLES = [
   `CREATE TABLE IF NOT EXISTS gallery_hotels (
@@ -43,6 +19,7 @@ const TABLES = [
     id SERIAL PRIMARY KEY, hotel_id INTEGER NOT NULL REFERENCES gallery_hotels(id) ON DELETE CASCADE,
     nickname TEXT NOT NULL, cheer TEXT NOT NULL, idea TEXT NOT NULL DEFAULT '',
     approved BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+  `ALTER TABLE gallery_hotels ADD COLUMN IF NOT EXISTS image TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE gallery_hotels ADD COLUMN IF NOT EXISTS link TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE gallery_hotels ADD COLUMN IF NOT EXISTS approved BOOLEAN NOT NULL DEFAULT TRUE`,
 ];
@@ -63,15 +40,16 @@ export function makeHandler(query, env) {
       await ready;
       const url = new URL(req.url);
 
-      if (req.method === 'GET' && url.pathname.startsWith('/play/')) {
+      // 지배인 그림은 목록과 따로 내려보내 브라우저가 저장해 두게 합니다.
+      if (req.method === 'GET' && url.pathname.startsWith('/face/')) {
         const id = Number(url.pathname.split('/')[2]);
         if (!Number.isInteger(id) || id < 1) return notFound();
-        const [app] = await query('SELECT html, approved FROM gallery_hotels WHERE id = $1', [id]);
+        const [row] = await query('SELECT image, approved FROM gallery_hotels WHERE id = $1', [id]);
         const preview = env.TEACHER_CODE && same(url.searchParams.get('t') ?? '', previewKey(id));
-        if (!app || (!app.approved && !preview)) return notFound();
-        return new Response(prepare(app.html), { headers: {
-          'content-type': 'text/html; charset=utf-8', 'content-security-policy': CSP,
-          'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-cache' } });
+        const m = row?.image.match(/^data:(image\/(?:png|webp));base64,(.+)$/);
+        if (!m || (!row.approved && !preview)) return notFound();
+        return new Response(Buffer.from(m[2], 'base64'), { headers: {
+          'content-type': m[1], 'x-content-type-options': 'nosniff', 'cache-control': 'private, max-age=3600' } });
       }
 
       if (req.method !== 'POST') return fail('지원하지 않는 요청이에요.', 405);
@@ -83,7 +61,7 @@ export function makeHandler(query, env) {
       const ok = () => Response.json({ ok: true });
 
       if (b.action === 'login') return Response.json({ teacher });
-      if (b.action === 'hotels') return Response.json(await query('SELECT id, name, manager FROM gallery_hotels WHERE approved ORDER BY id DESC', []));
+      if (b.action === 'hotels') return Response.json(await query('SELECT id, name, manager, link FROM gallery_hotels WHERE approved ORDER BY id DESC', []));
 
       if (b.action === 'hotel') {
         const [hotel] = await query('SELECT id, name, manager, link FROM gallery_hotels WHERE id = $1 AND approved', [Number(b.id)]);
@@ -102,17 +80,14 @@ export function makeHandler(query, env) {
       }
 
       if (b.action === 'add') {
-        const html = String(b.html ?? '');
+        const image = String(b.image ?? '');
         const link = String(b.link ?? '').trim();
-        if (link) {
-          let u; try { u = new URL(link); } catch { return fail('사이트 주소를 다시 확인해 주세요.'); }
-          if (u.protocol !== 'https:' || !(u.hostname.endsWith('.canva.site') || ['canva.com', 'www.canva.com'].includes(u.hostname)) || link.length > 300)
-            return fail('캔바에서 게시한 https 주소만 넣을 수 있어요.');
-        }
-        if (!/<(!doctype|html|body|div)\b/i.test(html)) return fail('HTML 파일이 아닌 것 같아요.');
-        if (Buffer.byteLength(html) > MAX) return fail('파일이 너무 커요(2MB까지).');
-        await query('INSERT INTO gallery_hotels (name, manager, rooms, pin_hash, html, approved, link) VALUES ($1,$2,$3,$4,$5,$6,$7)',
-          [text(b.name, '호텔 이름', 30), text(b.manager, '지배인 별명', 12), '[]', '', html, teacher, link]);
+        let u; try { u = new URL(link); } catch { return fail('캔바 사이트 주소를 넣어 주세요.'); }
+        if (u.protocol !== 'https:' || !(u.hostname.endsWith('.canva.site') || ['canva.com', 'www.canva.com'].includes(u.hostname)) || link.length > 300)
+          return fail('캔바에서 게시한 https 주소만 넣을 수 있어요.');
+        if (!/^data:image\/(png|webp);base64,[A-Za-z0-9+/=]+$/.test(image) || image.length > MAX_IMAGE) return fail('지배인 그림을 올려 주세요.');
+        await query('INSERT INTO gallery_hotels (name, manager, rooms, pin_hash, html, approved, link, image) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+          [text(b.name, '호텔 이름', 30), text(b.manager, '지배인 별명', 12), '[]', '', '', teacher, link, image]);
         return ok();
       }
       if (!teacher) return fail('선생님만 할 수 있어요.', 403);
@@ -155,4 +130,4 @@ export default async (req) => {
   return handler(req);
 };
 
-export const config = { path: ['/api', '/play/:id'] };
+export const config = { path: ['/api', '/face/:id'] };
