@@ -15,6 +15,15 @@
   input,textarea{font:inherit;width:100%;box-sizing:border-box;padding:10px;border:2px solid #d8ceb2;border-radius:10px;margin:4px 0 10px}
   nav{text-align:center}
   .emotion{font-size:1.6rem;font-weight:700;margin:8px 0}
+  /* 로비: 한 줄에 3개씩, 한 쪽에 15개 */
+  .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  .grid .card{margin:0;padding:10px;text-align:center;overflow-wrap:anywhere}
+  .grid h3{font-size:1rem;margin:0}
+  .grid p{font-size:.85rem;margin:2px 0 6px}
+  .grid img{width:100%!important;height:130px!important;object-fit:contain}
+  .grid a div{display:none}
+  .grid button{font-size:.85rem;padding:8px 10px;margin:4px 2px 0}
+  .pages{text-align:center;margin:12px 0}
 </style>
 </head>
 <body>
@@ -75,21 +84,33 @@ function login() {
 }
 
 // 로비를 보고 있는 동안에는 삭제·승인된 내용이 저절로 반영됩니다.
-let lobbyMark = null, lobbyList = '';
+let lobbyMark = null, lobbyList = '', page = 0;
+const PER_PAGE = 15;
 async function lobby(auto) {
   const mark = lobbyMark;
   const hotels = await api('hotels');
   const list = JSON.stringify(hotels);
   if (auto === true && (mark !== lobbyMark || !mark.isConnected || list === lobbyList)) return;
   lobbyList = list;
+  const open = (id) => run(() => visit(id).catch(async (e) => { await lobby(); throw e; }));
+  const hotelCard = (h) => card(el('h3', { textContent: h.name }), el('p', { textContent: `지배인 ${h.manager}` }),
+    face(h, 160, open(h.id)),
+    el('button', { type: 'button', textContent: '응원 남기기', className: 'sub', onclick: open(h.id) }),
+    teacher && button('삭제', run(async () => { if (confirm('호텔과 댓글을 모두 삭제할까요?')) { await api('delete', { id: h.id }); await lobby(); } }), 'sub'));
+  const grid = el('div', { className: 'grid' });
+  const pages = el('nav', { className: 'pages' });
+  const show = (n) => {
+    const last = Math.max(0, Math.ceil(hotels.length / PER_PAGE) - 1);
+    page = Math.min(n, last);
+    grid.replaceChildren(...hotels.slice(page * PER_PAGE, (page + 1) * PER_PAGE).map(hotelCard));
+    pages.replaceChildren(...(last ? Array.from({ length: last + 1 }, (_, k) =>
+      button(String(k + 1), () => { show(k); scrollTo(0, 0); }, k === page ? '' : 'sub')) : []));
+  };
+  show(page);
   view.replaceChildren(
-    card(el('h2', { textContent: '나는 감정 호텔 지배인!' }), !teacher && button('➕ 내 호텔 등록하기', register), button('🔄 새로고침', run(lobby), 'sub')),
-    ...(hotels.length
-    ? hotels.map(h => card(el('h3', { textContent: h.name }), el('p', { textContent: `지배인 ${h.manager}` }),
-      face(h, 180, run(() => visit(h.id).catch(async (e) => { await lobby(); throw e; }))),
-      button('응원 남기기', run(() => visit(h.id).catch(async (e) => { await lobby(); throw e; })), 'sub'),
-      teacher && button('삭제', run(async () => { if (confirm('호텔과 댓글을 모두 삭제할까요?')) { await api('delete', { id: h.id }); await lobby(); } }), 'sub')))
-    : [card('아직 문을 연 호텔이 없어요.')]));
+    card(el('h2', { textContent: '나는 감정 호텔 지배인!' }), el('p', { textContent: '👆 지배인을 누르면 호텔로 가요' }),
+      !teacher && button('➕ 내 호텔 등록하기', register), button('🔄 새로고침', run(lobby), 'sub')),
+    hotels.length ? grid : card('아직 문을 연 호텔이 없어요.'), pages);
   lobbyMark = view.firstChild;
 }
 const refreshLobby = () => { if (!document.hidden && code && lobbyMark?.isConnected) lobby(true).catch(() => {}); };
