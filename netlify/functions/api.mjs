@@ -100,6 +100,15 @@ export function makeHandler(query, env) {
         hotels: (await query('SELECT id, name, manager, link FROM gallery_hotels WHERE NOT approved ORDER BY id', [])).map((h) => ({ ...h, key: previewKey(h.id) })),
         comments: await query('SELECT c.id, h.name AS hotel, c.nickname, c.cheer, c.idea FROM gallery_comments c JOIN gallery_hotels h ON h.id = c.hotel_id WHERE NOT c.approved ORDER BY c.id', []),
       });
+      // 화면에 보인 항목만 한꺼번에 승인합니다(그 사이 새로 온 것은 남겨 둡니다).
+      if (b.action === 'approveAll') {
+        const table = { hotel: 'gallery_hotels', comment: 'gallery_comments' }[b.type];
+        const ids = (Array.isArray(b.ids) ? b.ids : []).map(Number).filter(Number.isInteger).slice(0, 500);
+        if (!table || !ids.length) return fail('승인할 항목이 없어요.');
+        await query(`UPDATE ${table} SET approved = TRUE WHERE id IN (${ids.map((_, i) => `$${i + 1}`)})`, ids);
+        return ok();
+      }
+
       if (b.action === 'review') {
         const sql = {
           hotel: ['UPDATE gallery_hotels SET approved = TRUE WHERE id = $1', 'DELETE FROM gallery_hotels WHERE id = $1'],

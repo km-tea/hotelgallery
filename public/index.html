@@ -164,11 +164,13 @@ async function visit(id) {
     send.disabled = true;
     send.textContent = '보냈어요. 선생님이 확인하면 보여요';
   }));
+  const back = () => button('🏨 호텔 모음집으로 돌아가기', run(async () => { await lobby(); scrollTo(0, 0); }));
   view.replaceChildren(
+    back(),
     card(el('h2', { textContent: `${hotel.name} (지배인 ${hotel.manager})` }), face(hotel, 240)),
     card(el('h3', { textContent: '💌 응원과 보완할 점' }), writer.box, cheer.box, idea.box, send,
       ...comments.map(c => el('p', { textContent: `${c.nickname}: 👏 ${c.cheer}${c.idea ? ` / 💡 ${c.idea}` : ''}` }))),
-    button('로비로', run(lobby), 'sub'));
+    back());
 }
 
 async function admin() {
@@ -176,8 +178,14 @@ async function admin() {
   const item = (type, id, label) => card(el('p', { textContent: label }),
     button('승인', run(async () => { await api('review', { type, id, ok: true }); await admin(); })),
     button('삭제', run(async () => { if (confirm('삭제할까요?')) { await api('review', { type, id, ok: false }); await admin(); } }), 'sub'));
+  const all = (type, list, label) => list.length > 0 && button(`${label} 모두 승인 (${list.length})`, run(async () => {
+    if (!confirm(`${label} ${list.length}개를 모두 승인할까요?`)) return;
+    await api('approveAll', { type, ids: list.map(x => x.id) });
+    await admin();
+  }));
   view.replaceChildren(
-    card(el('h2', { textContent: '선생님 방' }), button('새로고침', run(admin), 'sub'), button('기록 내려받기(CSV)', run(download))),
+    card(el('h2', { textContent: '선생님 방' }), button('새로고침', run(admin), 'sub'), button('기록 내려받기(CSV)', run(download), 'sub'),
+      el('div', {}, all('hotel', p.hotels, '호텔') || '', all('comment', p.comments, '댓글') || '')),
     ...p.hotels.map(h => {
       const c = item('hotel', h.id, `새 호텔: ${h.name} (지배인 ${h.manager})`);
       c.firstChild.after(face({ ...h, link: '' }, 180), el('p', {}, h.link ? el('a', { textContent: '🔗 호텔 링크 확인하기', href: h.link, target: '_blank', rel: 'noopener noreferrer' }) : '링크 없음'));
